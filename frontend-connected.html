@@ -1,0 +1,1284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bloodbridge - Blood Bank Management (Connected)</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Load Chart.js -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <!-- Load Inter font -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        /* Custom scrollbar for tables on small screens */
+        .table-container {
+            overflow-x: auto;
+        }
+        /* Simple modal style */
+        .modal-backdrop {
+            background-color: rgba(0, 0, 0, 0.5);
+        }
+        /* Ensure canvas is responsive */
+        canvas {
+            max-width: 100%;
+            height: auto;
+        }
+        /* Simple spinner */
+        .spinner {
+            border: 4px solid rgba(0, 0, 0, 0.1);
+            border-left-color: #09f;
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+        .loading-overlay {
+            position: absolute;
+            inset: 0;
+            background: rgba(255,255,255,0.7);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 min-h-screen antialiased">
+
+    <!-- Main Application Container -->
+    <div id="app" class="max-w-7xl mx-auto p-4 md:p-8">
+
+        <!-- Header / Navigation -->
+        <header class="bg-white rounded-lg shadow-md p-4 mb-6">
+            <nav class="flex flex-col sm:flex-row items-center justify-between">
+                <!-- Logo -->
+                <div class="flex items-center space-x-2 mb-4 sm:mb-0">
+                    <svg class="w-8 h-8 text-red-600" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z"></path></svg>
+                    <h1 class="text-2xl font-bold text-red-700">Bloodbridge</h1>
+                </div>
+                
+                <!-- Navigation Links -->
+                <div id="nav-links" class="flex flex-wrap justify-center sm:justify-end gap-2">
+                    <button onclick="navigateTo('public')" class="nav-btn bg-gray-200 text-gray-800 hover:bg-gray-300 px-4 py-2 rounded-md font-medium transition-colors">Home</button>
+                    <button onclick="navigateTo('hospital')" class="nav-btn bg-blue-600 text-white hover:bg-blue-700 px-4 py-2 rounded-md font-medium transition-colors">Hospital Login</button>
+                    <button onclick="navigateTo('bloodbank')" class="nav-btn bg-green-600 text-white hover:bg-green-700 px-4 py-2 rounded-md font-medium transition-colors">Blood Bank Login</button>
+                </div>
+
+                <!-- Logged-in User Info (Dynamic) -->
+                <div id="user-info" class="hidden items-center space-x-4">
+                    <span id="user-greeting" class="font-medium text-gray-700"></span>
+                    <button onclick="logout()" class="bg-red-600 text-white hover:bg-red-700 px-4 py-2 rounded-md font-medium transition-colors">Logout</button>
+                </div>
+            </nav>
+        </header>
+
+        <!-- Main Content Area (Dynamic) -->
+        <main id="main-content">
+            <!-- Content will be injected by JavaScript -->
+            <div class="flex justify-center items-center h-64">
+                <div class="spinner" role="status">
+                    <span class="sr-only">Loading...</span>
+                </div>
+            </div>
+        </main>
+
+        <!-- Footer -->
+        <footer class="text-center text-gray-500 mt-12 text-sm">
+            &copy; 2025 Bloodbridge Delhi. All rights reserved. Saving lives, one drop at a time.
+        </footer>
+    </div>
+
+    <!-- Modal Container (for alerts, details, and forms) -->
+    <div id="modal" class="fixed inset-0 z-50 flex items-center justify-center p-4 hidden">
+        <div class="modal-backdrop fixed inset-0" onclick="closeModal()"></div>
+        <div id="modal-content" class="bg-white rounded-lg shadow-2xl p-6 z-10 max-w-lg w-full max-h-[90vh] overflow-y-auto relative">
+            <!-- Modal content injected by JS -->
+        </div>
+    </div>
+
+
+    <!-- JavaScript Logic -->
+    <script>
+        // --- NO MOCK DATA ---
+        // All data will be fetched from the API
+
+        // --- API Config ---
+        const API_BASE_URL = 'http://localhost:3000/api';
+
+        // --- APP STATE ---
+        let currentState = {
+            page: 'public', // 'public', 'hospital', 'bloodbank'
+            loggedInUser: null, // null or { id: 1, name: 'AIIMS Blood Bank', type: 'bloodbank', ... }
+        };
+        // Global cache for data
+        let appData = {
+            areas: [],
+            bloodGroups: ['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-']
+        };
+        let currentChart = null; // To destroy charts before redrawing
+
+        // --- DOM Elements ---
+        const mainContent = document.getElementById('main-content');
+        const navLinks = document.getElementById('nav-links');
+        const userInfo = document.getElementById('user-info');
+        const userGreeting = document.getElementById('user-greeting');
+        const modal = document.getElementById('modal');
+        const modalContent = document.getElementById('modal-content');
+
+        // --- API Helper ---
+        async function apiRequest(endpoint, method = 'GET', body = null) {
+            try {
+                const options = {
+                    method,
+                    headers: {
+                        'Content-Type': 'application/json',
+                    }
+                };
+                if (body) {
+                    options.body = JSON.stringify(body);
+                }
+
+                const response = await fetch(`${API_BASE_URL}${endpoint}`, options);
+                
+                if (!response.ok) {
+                    const errorData = await response.json();
+                    throw new Error(errorData.message || `HTTP error! status: ${response.status}`);
+                }
+                return await response.json();
+            } catch (error) {
+                console.error('API Request Error:', error.message);
+                showSimpleAlert('API Error', `Could not fetch data from server. ${error.message}`);
+                throw error; // Re-throw to stop further execution
+            }
+        }
+        
+        // --- Loading Spinner ---
+        function showSpinner(container) {
+            container.innerHTML = `
+                <div class="loading-overlay">
+                    <div class="spinner" role="status">
+                        <span class="sr-only">Loading...</span>
+                    </div>
+                </div>`;
+        }
+        function showModalSpinner() {
+            showSpinner(modalContent);
+            modal.classList.remove('hidden');
+        }
+
+        // --- CHARTING FUNCTIONS ---
+        
+        async function drawGlobalStockChart() {
+            try {
+                const globalStock = await apiRequest('/public/stats');
+                const ctx = document.getElementById('globalStockChart');
+                if (!ctx) return;
+
+                const sortedGroups = Object.keys(globalStock).sort();
+                
+                if (currentChart) currentChart.destroy();
+                currentChart = new Chart(ctx.getContext('2d'), {
+                    type: 'bar',
+                    data: {
+                        labels: sortedGroups,
+                        datasets: [{
+                            label: 'Total Units Available',
+                            data: sortedGroups.map(group => globalStock[group]),
+                            backgroundColor: 'rgba(220, 38, 38, 0.7)', // Red-700
+                            borderColor: 'rgba(220, 38, 38, 1)',
+                            borderWidth: 1
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: {
+                            legend: { display: false },
+                            title: { display: true, text: 'Total Blood Stock Across Delhi', font: { size: 16 } }
+                        },
+                        scales: { y: { beginAtZero: true, title: { display: true, text: 'Units' } } }
+                    }
+                });
+            } catch (error) {
+                console.error("Failed to draw global stock chart:", error);
+                document.getElementById('globalStockChart').parentElement.innerHTML = `<p class="text-red-500">Could not load chart data.</p>`;
+            }
+        }
+        
+        function drawBankStockCharts(bank) {
+            const barCtx = document.getElementById('bankStockChart');
+            const doughnutCtx = document.getElementById('bankStockDonut');
+            if (!barCtx || !doughnutCtx) return;
+            
+            const sortedStock = [...bank.stock].sort((a,b) => a.group.localeCompare(b.group));
+            const labels = sortedStock.map(s => s.group);
+            const currentAmounts = sortedStock.map(s => s.amount);
+            const maxRange = sortedStock.map(s => Number(s.range.split('-')[1]));
+            
+            // Destroy old charts if they exist
+            if (barCtx.chart) barCtx.chart.destroy();
+            if (doughnutCtx.chart) doughnutCtx.chart.destroy();
+
+            // Bar Chart
+            barCtx.chart = new Chart(barCtx.getContext('2d'), {
+                type: 'bar',
+                data: {
+                    labels: labels,
+                    datasets: [
+                        { label: 'Current Stock', data: currentAmounts, backgroundColor: 'rgba(37, 99, 235, 0.7)' },
+                        { label: 'Max Recommended', data: maxRange, backgroundColor: 'rgba(209, 213, 219, 0.7)' }
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { title: { display: true, text: 'Stock vs. Recommended Range', font: { size: 16 } } },
+                    scales: { y: { beginAtZero: true, title: { display: true, text: 'Units' } } }
+                }
+            });
+            
+            // Doughnut Chart
+            doughnutCtx.chart = new Chart(doughnutCtx.getContext('2d'), {
+                type: 'doughnut',
+                data: {
+                    labels: labels,
+                    datasets: [{
+                        label: 'Stock Proportion',
+                        data: currentAmounts,
+                        backgroundColor: ['#EF4444', '#3B82F6', '#10B981', '#F59E0B', '#6366F1', '#EC4899', '#8B5CF6', '#F97316'],
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { title: { display: true, text: 'Stock Proportion by Group', font: { size: 16 } } }
+                }
+            });
+        }
+
+
+        // --- TEMPLATING / RENDERING ---
+
+        async function renderPublicPage() {
+            showSpinner(mainContent);
+            try {
+                // Fetch initial data in parallel
+                const [areas, notices] = await Promise.all([
+                    apiRequest('/public/areas'),
+                    apiRequest('/public/notices')
+                ]);
+                appData.areas = areas; // Cache areas
+
+                mainContent.innerHTML = `
+                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                        <div class="lg:col-span-2 space-y-6">
+                            <!-- Total Blood Stock Chart -->
+                            <div class="bg-white p-6 rounded-lg shadow-md">
+                                <h2 class="text-2xl font-semibold mb-4 text-gray-800">Total Blood Stock (Delhi)</h2>
+                                <div class="relative h-64 md:h-80">
+                                    <canvas id="globalStockChart"></canvas>
+                                </div>
+                            </div>
+                            <!-- Area-wise Stock Search -->
+                            <div class="bg-white p-6 rounded-lg shadow-md">
+                                <h2 class="text-2xl font-semibold mb-4 text-gray-800">Find Blood Banks by Area</h2>
+                                <div class="flex flex-col sm:flex-row gap-4 mb-4">
+                                    <select id="area-select" class="flex-grow p-3 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500">
+                                        <option value="">Select an Area</option>
+                                        ${appData.areas.map(area => `<option value="${area}">${area}</option>`).join('')}
+                                    </select>
+                                    <button onclick="searchStockByArea(this)" class="bg-blue-600 text-white px-6 py-3 rounded-md font-medium hover:bg-blue-700 transition-colors">Search</button>
+                                </div>
+                                <div id="area-stock-results">
+                                    <p class="text-gray-500">Please select an area to view available blood banks.</p>
+                                </div>
+                            </div>
+                            <!-- Features -->
+                            <div class="bg-white p-6 rounded-lg shadow-md">
+                                <h2 class="text-2xl font-semibold mb-4 text-gray-800">Our Features</h2>
+                                <ul class="space-y-3 text-gray-700">
+                                    <li class="flex items-start gap-3"><span class="text-green-500 mt-1">&#10003;</span><span><strong>Real-Time Stock Tracking:</strong> View up-to-date blood availability.</span></li>
+                                    <li class="flex items-start gap-3"><span class="text-green-500 mt-1">&#10003;</span><span><strong>Hospital Portal:</strong> Instantly request blood units.</span></li>
+                                    <li class="flex items-start gap-3"><span class="text-green-500 mt-1">&#10003;</span><span><strong>Blood Bank Dashboard:</strong> Manage inventory, transactions, and donors.</span></li>
+                                </ul>
+                            </div>
+                        </div>
+                        <!-- Right Column: Notice Board -->
+                        <div class="lg:col-span-1 space-y-6">
+                            <div class="bg-white p-6 rounded-lg shadow-md">
+                                <h2 class="text-2xl font-semibold mb-4 text-blue-800">Notice Board</h2>
+                                <div class="space-y-4">
+                                    ${notices.map(notice => `
+                                        <div class="bg-blue-50 border border-blue-200 p-4 rounded-lg">
+                                            <h3 class="font-semibold text-blue-900">${notice.title}</h3>
+                                            <p class="text-sm text-blue-800">${notice.body}</p>
+                                        </div>
+                                    `).join('')}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                `;
+                // Must call chart drawing *after* innerHTML is set
+                setTimeout(drawGlobalStockChart, 0);
+            } catch (error) {
+                mainContent.innerHTML = `<p class="text-red-500 text-center">Error loading page. Please try refreshing.</p>`;
+            }
+        }
+
+        function renderHospitalLoginPage() {
+            mainContent.innerHTML = `
+                <div class="max-w-md mx-auto bg-white p-8 rounded-lg shadow-md mt-12">
+                    <h2 class="text-2xl font-semibold text-center text-blue-700 mb-6">Hospital Login</h2>
+                    <form id="hospital-login-form" onsubmit="handleHospitalLogin(event)">
+                        <div class="mb-4">
+                            <label for="hospital-username" class="block text-sm font-medium text-gray-700 mb-1">Hospital ID (Username)</label>
+                            <input type="text" id="hospital-username" class="w-full p-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500" required>
+                        </div>
+                        <div class="mb-6">
+                            <label for="hospital-password" class="block text-sm font-medium text-gray-700 mb-1">Password</label>
+                            <input type="password" id="hospital-password" class="w-full p-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500" required>
+                        </div>
+                        <button type="submit" class="w-full bg-blue-600 text-white px-6 py-3 rounded-md font-medium hover:bg-blue-700 transition-colors">Login</button>
+                        <p class="text-xs text-gray-500 mt-4">Demo: try 'apollo' / 'password123'</p>
+                    </form>
+                </div>
+            `;
+        }
+
+        function renderBloodBankLoginPage() {
+            mainContent.innerHTML = `
+                <div class="max-w-md mx-auto bg-white p-8 rounded-lg shadow-md mt-12">
+                    <h2 class="text-2xl font-semibold text-center text-green-700 mb-6">Blood Bank Login</h2>
+                    <form id="bloodbank-login-form" onsubmit="handleBloodBankLogin(event)">
+                        <div class="mb-4">
+                            <label for="bloodbank-username" class="block text-sm font-medium text-gray-700 mb-1">Blood Bank ID (Username)</label>
+                            <input type="text" id="bloodbank-username" class="w-full p-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500" required>
+                        </div>
+                        <div class="mb-6">
+                            <label for="bloodbank-password" class="block text-sm font-medium text-gray-700 mb-1">Password</label>
+                            <input type="password" id="bloodbank-password" class="w-full p-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500" required>
+                        </div>
+                        <button type="submit" class="w-full bg-green-600 text-white px-6 py-3 rounded-md font-medium hover:bg-green-700 transition-colors">Login</button>
+                        <p class="text-xs text-gray-500 mt-4">Demo: try 'aiimsbb' / 'password123'</p>
+                    </form>
+                </div>
+            `;
+        }
+
+        async function renderHospitalPage() {
+            showSpinner(mainContent);
+            try {
+                // Fetch areas if not already cached
+                if (appData.areas.length === 0) {
+                    appData.areas = await apiRequest('/public/areas');
+                }
+                
+                const hospitalId = currentState.loggedInUser.hospital_id;
+                const myRequests = await apiRequest(`/hospital/requests?hospitalId=${hospitalId}`);
+
+                mainContent.innerHTML = `
+                    <div class="space-y-6">
+                        <!-- Top row: Search and Track -->
+                        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                            <!-- Blood Availability Search -->
+                            <div class="bg-white p-6 rounded-lg shadow-md">
+                                <h2 class="text-2xl font-semibold mb-4 text-gray-800">Blood Availability Search</h2>
+                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
+                                    <div>
+                                        <label for="hospital-region-select" class="block text-sm font-medium text-gray-700 mb-1">Region</label>
+                                        <select id="hospital-region-select" class="w-full p-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500">
+                                            <option value="">All Regions</option>
+                                            ${appData.areas.map(area => `<option value="${area}">${area}</option>`).join('')}
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label for="hospital-group-select" class="block text-sm font-medium text-gray-700 mb-1">Blood Group</label>
+                                        <select id="hospital-group-select" class="w-full p-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500">
+                                            <option value="">All Groups</option>
+                                            ${appData.bloodGroups.map(g => `<option value="${g}">${g}</option>`).join('')}
+                                        </select>
+                                    </div>
+                                </div>
+                                <button onclick="searchAvailability(this)" class="w-full bg-blue-600 text-white px-6 py-3 rounded-md font-medium hover:bg-blue-700 transition-colors">Search for Blood</button>
+                            </div>
+
+                            <!-- Blood Stock Tracking (by Region) -->
+                            <div class="bg-white p-6 rounded-lg shadow-md">
+                                <h2 class="text-2xl font-semibold mb-4 text-gray-800">Blood Bank Directory</h2>
+                                <div class="flex flex-col sm:flex-row gap-4 mb-4">
+                                    <select id="track-region-select" class="flex-grow p-3 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500">
+                                        <option value="">Select a Region</option>
+                                        ${appData.areas.map(area => `<option value="${area}">${area}</option>`).join('')}
+                                    </select>
+                                    <button onclick="trackStockByRegion(this)" class="bg-gray-600 text-white px-6 py-3 rounded-md font-medium hover:bg-gray-700 transition-colors">View Directory</button>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <!-- Search/Tracking Results -->
+                        <div id="results-container" class="bg-white p-6 rounded-lg shadow-md hidden">
+                           <!-- Results will appear here -->
+                        </div>
+                        
+                        <!-- My Pending Requests -->
+                        <div class="bg-white p-6 rounded-lg shadow-md">
+                            <h2 class="text-2xl font-semibold mb-4 text-gray-800">My Blood Requests</h2>
+                            <div class="table-container">
+                                <table class="w-full text-left">
+                                    <thead>
+                                        <tr class="bg-gray-100 border-b border-gray-200">
+                                            <th class="p-3 font-medium text-gray-600">Request ID</th>
+                                            <th class="p-3 font-medium text-gray-600">Date</th>
+                                            <th class="p-3 font-medium text-gray-600">Blood Bank</th>
+                                            <th class="p-3 font-medium text-gray-600">Group</th>
+                                            <th class="p-3 font-medium text-gray-600">Quantity</th>
+                                            <th class="p-3 font-medium text-gray-600">Status</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="hospital-requests-tbody">
+                                        ${renderHospitalRequests(myRequests)}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            } catch (error) {
+                mainContent.innerHTML = `<p class="text-red-500 text-center">Error loading page. Please try refreshing.</p>`;
+            }
+        }
+
+        function renderHospitalRequests(requests) {
+            if (requests.length === 0) {
+                return `<tr><td colspan="6" class="p-4 text-center text-gray-500">You have no pending requests.</td></tr>`;
+            }
+            return requests.map(r => {
+                let statusClass = '';
+                if (r.status === 'Pending') statusClass = 'text-yellow-600 bg-yellow-100';
+                if (r.status === 'Approved') statusClass = 'text-green-600 bg-green-100';
+                if (r.status === 'Rejected') statusClass = 'text-red-600 bg-red-100';
+                
+                return `
+                <tr class="border-b border-gray-200 hover:bg-gray-50">
+                    <td class="p-3 font-medium">${r.id}</td>
+                    <td class="p-3">${r.date}</td>
+                    <td class="p-3">${r.bankName || 'Unknown Bank'}</td>
+                    <td class="p-3 font-medium">${r.group}</td>
+                    <td class="p-3">${r.quantity} units</td>
+                    <td class="p-3"><span class="px-2 py-1 rounded-full text-sm font-medium ${statusClass}">${r.status}</span></td>
+                </tr>
+            `}).join('');
+        }
+
+        async function renderBloodBankPage(bank) {
+            // The `bank` object is passed from the login response
+            showSpinner(mainContent);
+            try {
+                // Fetch dynamic data for the dashboard
+                const data = await apiRequest(`/bloodbank/dashboard?bankId=${bank.bank_id}`);
+                
+                mainContent.innerHTML = `
+                    <h2 class="text-3xl font-semibold mb-6 text-gray-900">Dashboard: ${bank.name}</h2>
+                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                        
+                        <!-- Left Column: Stock, Transactions, Requests -->
+                        <div class="lg:col-span-2 space-y-6">
+                            
+                            <!-- Our Blood Stock -->
+                            <div class="bg-white p-6 rounded-lg shadow-md">
+                                <h3 class="text-xl font-semibold mb-4 text-gray-800">Our Blood Stock</h3>
+                                <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6 h-64">
+                                    <canvas id="bankStockChart"></canvas>
+                                    <canvas id="bankStockDonut"></canvas>
+                                </div>
+                                <div class="table-container">
+                                    <table class="w-full text-left">
+                                        <thead>
+                                            <tr class="bg-gray-100 border-b border-gray-200">
+                                                <th class="p-3 font-medium text-gray-600">Group</th>
+                                                <th class="p-3 font-medium text-gray-600">Amount</th>
+                                                <th class="p-3 font-medium text-gray-600">Range</th>
+                                                <th class="p-3 font-medium text-gray-600">Status</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="bank-stock-tbody">
+                                            ${renderBankStockTable(bank.stock)}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                            
+                            <!-- Pending Hospital Requests -->
+                            <div class="bg-white p-6 rounded-lg shadow-md">
+                                <h3 class="text-xl font-semibold mb-4 text-gray-800">Pending Hospital Requests</h3>
+                                <div class="table-container">
+                                    <table class="w-full text-left">
+                                        <thead>
+                                            <tr class="bg-gray-100 border-b border-gray-200">
+                                                <th class="p-3 font-medium text-gray-600">ID</th>
+                                                <th class="p-3 font-medium text-gray-600">Hospital</th>
+                                                <th class="p-3 font-medium text-gray-600">Group</th>
+                                                <th class="p-3 font-medium text-gray-600">Qty</th>
+                                                <th class="p-3 font-medium text-gray-600">Action</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="bank-requests-tbody">
+                                            ${renderBankRequestsTable(data.requests)}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+
+                            <!-- Transaction History -->
+                            <div class="bg-white p-6 rounded-lg shadow-md">
+                                <h3 class="text-xl font-semibold mb-4 text-gray-800">Transaction History</h3>
+                                <div class="table-container max-h-64 overflow-y-auto">
+                                    <table class="w-full text-left">
+                                        <thead>
+                                            <tr class="bg-gray-100 border-b border-gray-200 sticky top-0">
+                                                <th class="p-3 font-medium text-gray-600">Date/Time</th>
+                                                <th class="p-3 font-medium text-gray-600">Group</th>
+                                                <th class="p-3 font-medium text-gray-600">Amount</th>
+                                                <th class="p-3 font-medium text-gray-600">Source</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="bank-transactions-tbody">
+                                            ${renderBankTransactions(data.transactions)}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Right Column: Actions & Donor Management -->
+                        <div class="lg:col-span-1 space-y-6">
+                            <div class="bg-white p-6 rounded-lg shadow-md">
+                                <h3 class="text-xl font-semibold mb-4 text-gray-800">Log Transaction / Camp</h3>
+                                <form id="transaction-form" onsubmit="handleTransactionForm(event)">
+                                    <div class="mb-3">
+                                        <label for="tx-group" class="block text-sm font-medium text-gray-700 mb-1">Blood Group</label>
+                                        <select id="tx-group" class="w-full p-2 border border-gray-300 rounded-md" required>
+                                            ${bank.stock.map(s => s.group).sort().map(g => `<option value="${g}">${g}</option>`).join('')}
+                                        </select>
+                                    </div>
+                                    <div class="mb-3">
+                                        <label for="tx-type" class="block text-sm font-medium text-gray-700 mb-1">Type</label>
+                                        <select id="tx-type" class="w-full p-2 border border-gray-300 rounded-md" required>
+                                            <option value="in">In (Collected / Camp)</option>
+                                            <option value="out">Out (Manual Transfer)</option>
+                                        </select>
+                                    </div>
+                                    <div class="mb-4">
+                                        <label for="tx-amount" class="block text-sm font-medium text-gray-700 mb-1">Amount (Units)</label>
+                                        <input type="number" id="tx-amount" class="w-full p-2 border border-gray-300 rounded-md" min="1" required>
+                                    </div>
+                                    <button type="submit" class="w-full bg-green-600 text-white px-6 py-3 rounded-md font-medium hover:bg-green-700 transition-colors">Update Stock</button>
+                                </form>
+                            </div>
+                            
+                            <div class="bg-white p-6 rounded-lg shadow-md">
+                                <h3 class="text-xl font-semibold mb-4 text-gray-800">Register New Donor</h3>
+                                <form id="donor-form" onsubmit="registerNewDonor(event)">
+                                    <div class="mb-3">
+                                        <label for="donor-name" class="block text-sm font-medium text-gray-700 mb-1">Name</label>
+                                        <input type="text" id="donor-name" class="w-full p-2 border border-gray-300 rounded-md" required>
+                                    </div>
+                                    <div class="grid grid-cols-2 gap-3 mb-3">
+                                        <div>
+                                            <label for="donor-age" class="block text-sm font-medium text-gray-700 mb-1">Age</label>
+                                            <input type="number" id="donor-age" class="w-full p-2 border border-gray-300 rounded-md" min="18" max="65" required>
+                                        </div>
+                                        <div>
+                                            <label for="donor-group" class="block text-sm font-medium text-gray-700 mb-1">Group</label>
+                                            <select id="donor-group" class="w-full p-2 border border-gray-300 rounded-md" required>
+                                                <option value="">Select</option>
+                                                ${appData.bloodGroups.map(g => `<option value="${g}">${g}</option>`).join('')}
+                                            </select>
+                                        </div>
+                                    </div>
+                                    <div class="mb-3">
+                                        <label for="donor-contact" class="block text-sm font-medium text-gray-700 mb-1">Contact</label>
+                                        <input type="tel" id="donor-contact" class="w-full p-2 border border-gray-300 rounded-md" required>
+                                    </div>
+                                    <div class="mb-4">
+                                        <label for="donor-address" class="block text-sm font-medium text-gray-700 mb-1">Address</label>
+                                        <input type="text" id="donor-address" class="w-full p-2 border border-gray-300 rounded-md" required>
+                                    </div>
+                                    <button type="submit" class="w-full bg-blue-600 text-white px-6 py-3 rounded-md font-medium hover:bg-blue-700">Register Donor</button>
+                                </form>
+                            </div>
+                            
+                            <div class="bg-white p-6 rounded-lg shadow-md">
+                                 <h3 class="text-xl font-semibold mb-4 text-gray-800">Donor Database</h3>
+                                 <p class="text-gray-600 mb-4">View and manage your registered donors.</p>
+                                 <button onclick="renderDonorDatabase(false)" class="w-full bg-indigo-600 text-white px-6 py-3 rounded-md font-medium hover:bg-indigo-700 transition-colors">Open Donor Database</button>
+                            </div>
+                        </div>
+                    </div>
+                `;
+                // Must call chart drawing *after* innerHTML is set
+                setTimeout(() => drawBankStockCharts(bank), 0);
+            } catch (error) {
+                mainContent.innerHTML = `<p class="text-red-500 text-center">Error loading page. Please try refreshing.</p>`;
+            }
+        }
+
+        // --- Render functions for sub-components ---
+
+        function renderBankStockTable(stock) {
+            return stock.map(s => {
+                const [min, max] = s.range.split('-').map(Number);
+                let status = '<span class="text-green-600">Stable</span>';
+                if (s.amount < min) status = '<span class="text-red-600 font-medium">Low</span>';
+                if (s.amount > max) status = '<span class="text-yellow-600 font-medium">High</span>';
+                return `
+                <tr class="border-b border-gray-200 hover:bg-gray-50">
+                    <td class="p-3 font-medium">${s.group}</td>
+                    <td class="p-3">${s.amount}</td>
+                    <td class="p-3 text-gray-600">${s.range}</td>
+                    <td class="p-3">${status}</td>
+                </tr>
+            `}).join('');
+        }
+        
+        function renderBankRequestsTable(requests) {
+            if (requests.length === 0) {
+                return `<tr><td colspan="5" class="p-4 text-center text-gray-500">No pending requests.</td></tr>`;
+            }
+            return requests.map(r => `
+                <tr class="border-b border-gray-200 hover:bg-gray-50">
+                    <td class="p-3">${r.id}</td>
+                    <td class="p-3">${r.hospitalName}</td>
+                    <td class="p-3 font-medium">${r.group}</td>
+                    <td class="p-3">${r.quantity}</td>
+                    <td class="p-3 space-x-2">
+                        <button onclick="approveRequest('${r.id}', this)" class="px-3 py-1 bg-green-500 text-white rounded-md text-sm hover:bg-green-600">Approve</button>
+                        <button onclick="rejectRequest('${r.id}', this)" class="px-3 py-1 bg-red-500 text-white rounded-md text-sm hover:bg-red-600">Reject</button>
+                    </td>
+                </tr>
+            `).join('');
+        }
+        
+        function renderBankTransactions(transactions) {
+            if (transactions.length === 0) {
+                return `<tr><td colspan="4" class="p-4 text-center text-gray-500">No transactions found.</td></tr>`;
+            }
+            return transactions.map(t => `
+                <tr class="border-b border-gray-200 hover:bg-gray-50">
+                    <td class="p-3 text-sm">${t.date}<br>${t.time}</td>
+                    <td class="p-3 font-medium">${t.group}</td>
+                    <td class="p-3 ${t.amount > 0 ? 'text-green-600' : 'text-red-600'} font-medium">${t.amount > 0 ? '+' : ''}${t.amount}</td>
+                    <td class="p-3 text-gray-600 text-sm">${t.source}</td>
+                </tr>
+            `).join('');
+        }
+
+
+        async function renderDonorDatabase(isCommon, filterGroup = null) {
+            showSpinner(mainContent);
+            let donors, title, columns;
+            
+            try {
+                if (isCommon) {
+                    // Hospital View: Common Donor Database
+                    title = `Common Donor Database ${filterGroup ? `(Blood Group: ${filterGroup})` : ''}`;
+                    const endpoint = filterGroup ? `/hospital/donors?group=${filterGroup}` : '/hospital/donors';
+                    donors = await apiRequest(endpoint);
+                    columns = ['S.no', 'Donor Id', 'Age', 'Blood Group', 'Associated Blood Bank', 'Contact'];
+                } else {
+                    // Blood Bank View: Own Donor Database
+                    const bankId = currentState.loggedInUser.bank_id;
+                    title = `${currentState.loggedInUser.name} - Donor Database`;
+                    donors = await apiRequest(`/bloodbank/donors?bankId=${bankId}`);
+                    columns = ['S.no', 'Donor Id', 'Name', 'Blood Group', 'Age', 'Contact', 'Address', 'Last Donation'];
+                }
+
+                const donorHtml = `
+                    <h3 class="text-2xl font-semibold mb-4 text-gray-800">${title}</h3>
+                    <button onclick="navigateTo('${isCommon ? 'hospital' : 'bloodbank'}')" class="mb-4 text-blue-600 hover:underline">&larr; Back to Dashboard</button>
+                    <div class="table-container bg-white rounded-lg shadow-md p-4">
+                        <table class="w-full text-left">
+                            <thead>
+                                <tr class="bg-gray-100 border-b border-gray-200">
+                                    ${columns.map(col => `<th class="p-3 font-medium text-gray-600">${col}</th>`).join('')}
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${donors.length === 0 ? `<tr><td colspan="${columns.length}" class="p-4 text-center text-gray-500">No donors found.</td></tr>` : ''}
+                                ${donors.map((d, index) => `
+                                    <tr class="border-b border-gray-200 hover:bg-gray-50">
+                                        <td class="p-3">${index + 1}</td>
+                                        <td class="p-3">${d.id}</td>
+                                        ${!isCommon ? `<td class="p-3 font-medium">${d.name}</td>` : ''}
+                                        ${isCommon ? `<td class="p-3">${d.age}</td>` : ''}
+                                        <td class="p-3 font-medium">${d.group}</td>
+                                        ${!isCommon ? `<td class="p-3">${d.age}</td>` : ''}
+                                        ${isCommon ? `<td class="p-3">${d.bankName}</td>` : ''}
+                                        <td class="p-3">${d.contact}</td>
+                                        ${!isCommon ? `<td class="p-3">${d.address}</td>` : ''}
+                                        ${!isCommon ? `<td class="p-3">${d.lastDonation}</td>` : ''}
+                                    </tr>
+                                `).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                `;
+                mainContent.innerHTML = donorHtml;
+
+            } catch (error) {
+                mainContent.innerHTML = `<p class="text-red-500 text-center">Error loading donors. Please try again.</p>`;
+            }
+        }
+
+        // --- NAVIGATION & STATE ---
+
+        function navigateTo(page) {
+            currentState.page = page;
+            
+            if (page === 'hospital') {
+                if (currentState.loggedInUser && currentState.loggedInUser.type === 'hospital') {
+                    renderHospitalPage();
+                } else {
+                    renderHospitalLoginPage();
+                }
+            } else if (page === 'bloodbank') {
+                if (currentState.loggedInUser && currentState.loggedInUser.type === 'bloodbank') {
+                    renderBloodBankPage(currentState.loggedInUser);
+                } else {
+                    renderBloodBankLoginPage();
+                }
+            } else {
+                logout(); // Clears user and renders public page
+            }
+        }
+
+        function logout() {
+            currentState.loggedInUser = null;
+            currentState.page = 'public';
+            updateHeader();
+            renderPublicPage();
+        }
+
+        function updateHeader() {
+            if (currentState.loggedInUser) {
+                navLinks.classList.add('hidden');
+                userInfo.classList.remove('hidden');
+                userInfo.classList.add('flex');
+                userGreeting.textContent = `Welcome, ${currentState.loggedInUser.name}`;
+            } else {
+                navLinks.classList.remove('hidden');
+                userInfo.classList.add('hidden');
+                userInfo.classList.remove('flex');
+                userGreeting.textContent = '';
+            }
+        }
+
+        // --- EVENT HANDLERS ---
+
+        // --- LOGIN HANDLERS ---
+        async function handleHospitalLogin(event) {
+            event.preventDefault();
+            const form = event.target;
+            const button = form.querySelector('button[type="submit"]');
+            const originalButtonText = button.innerHTML;
+            button.innerHTML = 'Logging in...';
+            button.disabled = true;
+
+            try {
+                const username = document.getElementById('hospital-username').value;
+                const password = document.getElementById('hospital-password').value;
+                
+                const hospital = await apiRequest('/login/hospital', 'POST', { username, password });
+                
+                currentState.loggedInUser = hospital;
+                currentState.page = 'hospital';
+                updateHeader();
+                renderHospitalPage();
+            } catch (error) {
+                showSimpleAlert('Login Failed', error.message);
+                button.innerHTML = originalButtonText;
+                button.disabled = false;
+            }
+        }
+
+        async function handleBloodBankLogin(event) {
+            event.preventDefault();
+            const form = event.target;
+            const button = form.querySelector('button[type="submit"]');
+            const originalButtonText = button.innerHTML;
+            button.innerHTML = 'Logging in...';
+            button.disabled = true;
+
+            try {
+                const username = document.getElementById('bloodbank-username').value;
+                const password = document.getElementById('bloodbank-password').value;
+                
+                const bank = await apiRequest('/login/bloodbank', 'POST', { username, password });
+
+                currentState.loggedInUser = bank;
+                currentState.page = 'bloodbank';
+                updateHeader();
+                renderBloodBankPage(bank);
+            } catch (error) {
+                showSimpleAlert('Login Failed', error.message);
+                button.innerHTML = originalButtonText;
+                button.disabled = false;
+            }
+        }
+
+        // --- PUBLIC PAGE HANDLERS ---
+        async function searchStockByArea(button) {
+            const area = document.getElementById('area-select').value;
+            const resultsContainer = document.getElementById('area-stock-results');
+            if (!area) {
+                resultsContainer.innerHTML = '<p class="text-red-500">Please select an area to search.</p>';
+                return;
+            }
+
+            const originalButtonText = button.innerHTML;
+            button.innerHTML = 'Searching...';
+            button.disabled = true;
+
+            try {
+                const banksInArea = await apiRequest(`/public/banks-by-area?area=${area}`);
+                
+                if (banksInArea.length === 0) {
+                    resultsContainer.innerHTML = '<p class="text-gray-600">No registered blood banks found in this area.</p>';
+                    return;
+                }
+
+                resultsContainer.innerHTML = `
+                    <div class="space-y-3 mt-4">
+                        ${banksInArea.map(bank => `
+                            <button onclick="showBankDetailsModal(${bank.bank_id})" class="w-full text-left p-4 bg-gray-50 border rounded-lg hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                                <h4 class="font-semibold text-lg text-blue-700">${bank.name}</h4>
+                                <p class="text-gray-600">${bank.address}</p>
+                                <p class="text-gray-600">Contact: ${bank.contact}</p>
+                            </button>
+                        `).join('')}
+                    </div>
+                `;
+            } catch (error) {
+                resultsContainer.innerHTML = `<p class="text-red-500">Error searching for banks. ${error.message}</p>`;
+            } finally {
+                button.innerHTML = originalButtonText;
+                button.disabled = false;
+            }
+        }
+
+        // --- HOSPITAL PAGE HANDLERS ---
+        async function searchAvailability(button) {
+            const region = document.getElementById('hospital-region-select').value;
+            const group = document.getElementById('hospital-group-select').value;
+            const resultsContainer = document.getElementById('results-container');
+            
+            resultsContainer.classList.remove('hidden');
+            showSpinner(resultsContainer);
+            
+            const originalButtonText = button.innerHTML;
+            button.innerHTML = 'Searching...';
+            button.disabled = true;
+
+            try {
+                const results = await apiRequest(`/hospital/search?region=${region}&group=${group}`);
+                
+                if (results.length > 0) {
+                    resultsContainer.innerHTML = `
+                        <h3 class="text-xl font-semibold mb-4">Available Stock</h3>
+                        <div class="table-container">
+                            <table class="w-full text-left">
+                                <thead>
+                                    <tr class="bg-gray-100 border-b border-gray-200">
+                                        <th class="p-3 font-medium text-gray-600">Blood Bank</th>
+                                        <th class="p-3 font-medium text-gray-600">Address</th>
+                                        <th class="p-3 font-medium text-gray-600">Group</th>
+                                        <th class="p-3 font-medium text-gray-600">Available</th>
+                                        <th class="p-3 font-medium text-gray-600">Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    ${results.map(r => `
+                                    <tr class="border-b border-gray-200 hover:bg-gray-50">
+                                        <td class="p-3 font-medium">${r.bank_name}</td>
+                                        <td class="p-3">${r.address}</td>
+                                        <td class="p-3 font-medium">${r.group}</td>
+                                        <td class="p-3">${r.amount} units</td>
+                                        <td class="p-3">
+                                            <button onclick="showRequestModal(${r.bank_id}, '${r.group}', '${r.bank_name}')" class="bg-blue-600 text-white px-3 py-1 text-sm rounded-md hover:bg-blue-700">Request</button>
+                                        </td>
+                                    </tr>
+                                    `).join('')}
+                                </tbody>
+                            </table>
+                        </div>
+                    `;
+                } else {
+                    resultsContainer.innerHTML = `
+                        <p class="text-red-600 font-medium">No stock available for the selected criteria.</p>
+                        ${group ? `<button onclick="renderDonorDatabase(true, '${group}')" class="mt-4 bg-yellow-500 text-white px-6 py-2 rounded-md font-medium hover:bg-yellow-600">Search Donor List for ${group}</button>` : ''}
+                    `;
+                }
+            } catch (error) {
+                resultsContainer.innerHTML = `<p class="text-red-500">Error searching. ${error.message}</p>`;
+            } finally {
+                button.innerHTML = originalButtonText;
+                button.disabled = false;
+            }
+        }
+
+        async function trackStockByRegion(button) {
+            const region = document.getElementById('track-region-select').value;
+            const resultsContainer = document.getElementById('results-container');
+            
+            resultsContainer.classList.remove('hidden');
+            if (!region) {
+                resultsContainer.innerHTML = '<p class="text-red-500">Please select a region to view the directory.</p>';
+                return;
+            }
+            showSpinner(resultsContainer);
+            
+            const originalButtonText = button.innerHTML;
+            button.innerHTML = 'Searching...';
+            button.disabled = true;
+
+            try {
+                const banksInArea = await apiRequest(`/hospital/directory?region=${region}`);
+                
+                if (banksInArea.length === 0) {
+                    resultsContainer.innerHTML = '<p class="text-gray-600">No registered blood banks found in this area.</p>';
+                    return;
+                }
+
+                resultsContainer.innerHTML = `
+                    <h3 class="text-xl font-semibold mb-4">Blood Bank Directory: ${region}</h3>
+                    <div class="table-container">
+                        <table class="w-full text-left">
+                            <thead>
+                                <tr class="bg-gray-100 border-b border-gray-200">
+                                    <th class="p-3 font-medium text-gray-600">Blood Bank</th>
+                                    <th class="p-3 font-medium text-gray-600">Address</th>
+                                    <th class="p-3 font-medium text-gray-600">Contact</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${banksInArea.map(bank => `
+                                    <tr class="border-b border-gray-200 hover:bg-gray-50">
+                                        <td class="p-3 font-medium">${bank.name}</td>
+                                        <td class="p-3">${bank.address}</td>
+                                        <td class="p-3">${bank.contact}</td>
+                                    </tr>
+                                `).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                `;
+            } catch (error) {
+                resultsContainer.innerHTML = `<p class="text-red-500">Error fetching directory. ${error.message}</p>`;
+            } finally {
+                button.innerHTML = originalButtonText;
+                button.disabled = false;
+            }
+        }
+        
+        // --- MODAL FUNCTIONS ---
+
+        async function showBankDetailsModal(bankId) {
+            showModalSpinner();
+            try {
+                // This is a public search, so we can't get bank details from a logged-in user.
+                // We'll just search for the bank by area again.
+                // A better API would be /api/public/bank/1
+                // For now, we'll re-fetch all banks for the area.
+                // This is a limitation of the current simple API.
+                // Let's create a better experience by just showing what we have:
+                // We'll refetch all banks and find the one.
+                const area = document.getElementById('area-select').value;
+                if (!area) {
+                    closeModal();
+                    return;
+                }
+                const banksInArea = await apiRequest(`/public/banks-by-area?area=${area}`);
+                const bank = banksInArea.find(b => b.bank_id === bankId);
+                if (!bank) throw new Error("Bank not found.");
+
+                modalContent.innerHTML = `
+                    <div class="flex justify-between items-center mb-4">
+                        <h3 class="text-2xl font-semibold text-gray-800">${bank.name}</h3>
+                        <button onclick="closeModal()" class="text-gray-400 hover:text-gray-600 text-3xl">&times;</button>
+                    </div>
+                    <div class="space-y-3 mb-6">
+                        <p><strong>Address:</strong> ${bank.address}</p>
+                        <p><strong>Contact:</strong> ${bank.contact}</p>
+                        <p><strong>Region:</strong> ${bank.area}</p>
+                    </div>
+                    <h4 class="text-xl font-semibold mb-2">Available Stock</h4>
+                    <div class="table-container">
+                        <table class="w-full text-left">
+                            <thead>
+                                <tr class="bg-gray-100">
+                                    <th class="p-3 font-medium text-gray-600">Group</th>
+                                    <th class="p-3 font-medium text-gray-600">Available</th>
+                                    <th class="p-3 font-medium text-gray-600">Range</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${bank.stock.map(s => `
+                                    <tr class="border-b">
+                                        <td class="p-3 font-medium">${s.group}</td>
+                                        <td class="p-3">${s.amount}</td>
+                                        <td class="p-3 text-gray-600">${s.range}</td>
+                                    </tr>
+                                `).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                    <button onclick="closeModal()" class="mt-6 w-full bg-blue-600 text-white py-2 rounded-md font-medium hover:bg-blue-700">Close</button>
+                `;
+            } catch (error) {
+                modalContent.innerHTML = `<p class="text-red-500">Error loading details. ${error.message}</p> <button onclick="closeModal()" class="mt-4 bg-gray-300 px-4 py-2 rounded">Close</button>`;
+            }
+        }
+        
+        function showRequestModal(bankId, group, bankName) {
+            modalContent.innerHTML = `
+                <form id="request-form" onsubmit="submitBloodRequest(event)">
+                    <h3 class="text-2xl font-semibold mb-4">Request Blood</h3>
+                    <p class="mb-2"><strong>From:</strong> ${bankName}</p>
+                    <p class="mb-4"><strong>Blood Group:</strong> <span class="font-bold text-red-600">${group}</span></p>
+                    
+                    <input type="hidden" id="req-bank-id" value="${bankId}">
+                    <input type="hidden" id="req-group" value="${group}">
+                    <input type="hidden" id="req-bank-name" value="${bankName}">
+                    
+                    <div class="mb-4">
+                        <label for="req-quantity" class="block text-sm font-medium text-gray-700 mb-1">Quantity (Units)</label>
+                        <input type="number" id="req-quantity" class="w-full p-2 border border-gray-300 rounded-md" min="1" required>
+                    </div>
+                    
+                    <div class="flex justify-end gap-3">
+                        <button type="button" onclick="closeModal()" class="bg-gray-300 text-gray-800 px-4 py-2 rounded-md hover:bg-gray-400">Cancel</button>
+                        <button type="submit" class="bg-blue-600 text-white px-4 py-2 rounded-md hover:bg-blue-700">Submit Request</button>
+                    </div>
+                </form>
+            `;
+            modal.classList.remove('hidden');
+        }
+
+        function closeModal() {
+            modal.classList.add('hidden');
+            modalContent.innerHTML = ''; // Clear content
+        }
+        
+        function showSimpleAlert(title, body) {
+             modalContent.innerHTML = `
+                <div class="flex justify-between items-center mb-4">
+                    <h3 class="text-xl font-semibold">${title}</h3>
+                    <button onclick="closeModal()" class="text-gray-400 hover:text-gray-600 text-3xl">&times;</button>
+                </div>
+                <p>${body}</p>
+                <button onclick="closeModal()" class="mt-6 w-full bg-blue-600 text-white py-2 rounded-md font-medium hover:bg-blue-700">Close</button>
+            `;
+            modal.classList.remove('hidden');
+        }
+        
+        // --- API LOGIC FUNCTIONS ---
+        
+        async function submitBloodRequest(event) {
+            event.preventDefault();
+            const form = event.target;
+            const button = form.querySelector('button[type="submit"]');
+            button.disabled = true;
+            button.innerHTML = 'Submitting...';
+
+            try {
+                const bankId = parseInt(document.getElementById('req-bank-id').value);
+                const group = document.getElementById('req-group').value;
+                const bankName = document.getElementById('req-bank-name').value;
+                const quantity = parseInt(document.getElementById('req-quantity').value);
+                
+                const newRequest = {
+                    hospitalId: currentState.loggedInUser.hospital_id,
+                    hospitalName: currentState.loggedInUser.name,
+                    bankId: bankId,
+                    group: group,
+                    quantity: quantity,
+                };
+
+                const savedRequest = await apiRequest('/hospital/requests', 'POST', newRequest);
+                
+                closeModal();
+                showSimpleAlert('Request Submitted', `Your request for ${quantity} units of ${group} blood has been sent to ${bankName}.`);
+                
+                // Add new request to the top of the table
+                const requestTable = document.getElementById('hospital-requests-tbody');
+                const newRow = renderHospitalRequests([savedRequest]);
+                requestTable.insertAdjacentHTML('afterbegin', newRow);
+
+            } catch (error) {
+                showSimpleAlert('Error', `Could not submit request. ${error.message}`);
+            } finally {
+                button.disabled = false;
+                button.innerHTML = 'Submit Request';
+            }
+        }
+        
+        async function handleTransactionForm(event) {
+            event.preventDefault();
+            const form = event.target;
+            const button = form.querySelector('button[type="submit"]');
+            button.disabled = true;
+            button.innerHTML = 'Logging...';
+
+            try {
+                const group = document.getElementById('tx-group').value;
+                const type = document.getElementById('tx-type').value;
+                const amount = parseInt(document.getElementById('tx-amount').value);
+                
+                const amountWithSign = type === 'in' ? amount : -amount;
+                const source = type === 'in' ? 'Blood Camp / Donation' : 'Manual Transfer';
+
+                const payload = {
+                    bankId: currentState.loggedInUser.bank_id,
+                    group,
+                    amount: amountWithSign,
+                    source
+                };
+                
+                const response = await apiRequest('/bloodbank/transaction', 'POST', payload);
+                
+                // Update global user state
+                currentState.loggedInUser = { ...currentState.loggedInUser, ...response.bank };
+                
+                // Re-render dashboard sections
+                updateBankDashboard(response.bank);
+                
+                showSimpleAlert('Transaction Logged', `Successfully logged ${amount} units of ${group} blood.`);
+                form.reset();
+
+            } catch (error) {
+                showSimpleAlert('Error', `Could not log transaction. ${error.message}`);
+            } finally {
+                button.disabled = false;
+                button.innerHTML = 'Update Stock';
+            }
+        }
+        
+        async function registerNewDonor(event) {
+            event.preventDefault();
+            const form = event.target;
+            const button = form.querySelector('button[type="submit"]');
+            button.disabled = true;
+            button.innerHTML = 'Registering...';
+
+            try {
+                const payload = {
+                    bankId: currentState.loggedInUser.bank_id,
+                    name: document.getElementById('donor-name').value,
+                    age: parseInt(document.getElementById('donor-age').value),
+                    group: document.getElementById('donor-group').value,
+                    contact: document.getElementById('donor-contact').value,
+                    address: document.getElementById('donor-address').value,
+                };
+                
+                const response = await apiRequest('/bloodbank/donor', 'POST', payload);
+                
+                // Update global user state
+                currentState.loggedInUser = { ...currentState.loggedInUser, ...response.bank };
+                
+                // Re-render dashboard sections
+                updateBankDashboard(response.bank);
+
+                showSimpleAlert('Donor Registered', `Successfully registered new donor: ${payload.name}.`);
+                form.reset();
+                
+            } catch (error) {
+                showSimpleAlert('Error', `Could not register donor. ${error.message}`);
+            } finally {
+                button.disabled = false;
+                button.innerHTML = 'Register Donor';
+            }
+        }
+        
+        async function approveRequest(requestId, button) {
+            button.disabled = true;
+            button.innerHTML = '...';
+            try {
+                const payload = {
+                    requestId,
+                    bankId: currentState.loggedInUser.bank_id
+                };
+                const response = await apiRequest('/bloodbank/request/approve', 'POST', payload);
+
+                // Update global user state
+                currentState.loggedInUser = { ...currentState.loggedInUser, ...response.bank };
+                
+                // Re-fetch and re-render dynamic parts
+                const newData = await apiRequest(`/bloodbank/dashboard?bankId=${payload.bankId}`);
+                updateBankDashboard(response.bank, newData);
+                
+                showSimpleAlert('Request Approved', `Request ${requestId} has been approved.`);
+            } catch (error) {
+                showSimpleAlert('Approval Failed', error.message);
+                button.disabled = false;
+                button.innerHTML = 'Approve';
+            }
+        }
+        
+        async function rejectRequest(requestId, button) {
+            button.disabled = true;
+            button.innerHTML = '...';
+            try {
+                const payload = {
+                    requestId,
+                    bankId: currentState.loggedInUser.bank_id
+                };
+                const response = await apiRequest('/bloodbank/request/reject', 'POST', payload);
+
+                // Update global user state
+                currentState.loggedInUser = { ...currentState.loggedInUser, ...response.bank };
+                
+                // Re-fetch and re-render dynamic parts
+                const newData = await apiRequest(`/bloodbank/dashboard?bankId=${payload.bankId}`);
+                updateBankDashboard(response.bank, newData);
+
+                showSimpleAlert('Request Rejected', `Request ${requestId} has been rejected.`);
+            } catch (error) {
+                showSimpleAlert('Rejection Failed', error.message);
+                button.disabled = false;
+                button.innerHTML = 'Reject';
+            }
+        }
+
+        // Helper to update bank dashboard without full page reload
+        function updateBankDashboard(bank, dynamicData = null) {
+            // Update stock table
+            document.getElementById('bank-stock-tbody').innerHTML = renderBankStockTable(bank.stock);
+            
+            // Redraw charts
+            drawBankStockCharts(bank);
+            
+            // If new dynamic data (requests, tx) was passed, update those too
+            if (dynamicData) {
+                document.getElementById('bank-requests-tbody').innerHTML = renderBankRequestsTable(dynamicData.requests);
+                document.getElementById('bank-transactions-tbody').innerHTML = renderBankTransactions(dynamicData.transactions);
+            }
+        }
+
+
+        // --- INITIALIZATION ---
+        // Load the public page by default
+        document.addEventListener('DOMContentLoaded', () => {
+            renderPublicPage();
+        });
+
+    </script>
+</body>
+</html>
